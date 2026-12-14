@@ -1,134 +1,114 @@
-# Intel VCA2 DKMS host stack
+# Intel VCA2 DKMS for Ubuntu 24.04
 
-This Debian source tree repackages Intel VCA 2.3.26 host software for Ubuntu 24.04 with local compatibility fixes. It supports the Ubuntu 24.04 GA kernel line (Linux 6.8), the HWE 6.17 line, and Linux 7.x kernels.
+This repository packages Intel Visual Compute Accelerator 2 software 2.3.26 for x86-64 Ubuntu hosts and Linux nodes. The host controls three independent computers on each PCIe card. Each node runs its own kernel and needs a compatible boot image.
 
-It builds three binary packages:
+[中文硬件实测与操作指南](VCA2_REVIEW.zh-CN.md) · [Node installation](NODE_DKMS.md) · [Hardware and build results](VALIDATION.md)
 
-- `vca2-vcass-modules-dkms`: DKMS source package for VCA2 host kernel modules.
-- `daemon-vca`: userspace control programs and services (`vcactl`, `vcactld`, udev rules, configuration files).
-- `vca2-host`: metapackage depending on the two packages above.
+**Version 2.3.26+ubuntu24.04.15** booted all three nodes on a VCA2 FAB 3 with Linux 7.0.0-38-generic. The host and node modules also built against 6.8.0-151, 6.17.0-35 and 7.0.0-34. Other kernel releases, full distribution boot from BlockIO and production storage workloads still need testing.
 
-## Kernel compatibility
+## Choose the installation target
 
-| Ubuntu 24.04 kernel line | Supported kernel versions | Compatibility handling |
+| Install on | Packages | Role |
 | --- | --- | --- |
-| GA | 6.8.x | legacy `bus_type.match` and `device_find_child()` callback ABIs; explicit `BLK_MQ_F_SHOULD_MERGE` |
-| HWE | 6.17.x | const-correct `bus_type.match` and `device_find_child()` callback ABIs; no removed merge flag |
-| Current | 7.x | Linux 6.18 IDA allocator shim and physical-address `dma_map_ops` callbacks |
+| PCIe host | `vca2-vcass-modules-dkms`, `daemon-vca`, `vca2-host` | PLX and CSM drivers, `vcactl`, `vcactld`, networking and a metapackage |
+| Node OS only | `vca2-vcass-node-modules-dkms` | PLX and CSA drivers, node agent, network configuration and initramfs hook |
 
-Linux 6.11 changed `struct bus_type.match` to pass a const driver pointer. Linux 6.14 constified `device_find_child()` and removed `BLK_MQ_F_SHOULD_MERGE`, because request merging is now enabled by default. Linux 7.0 replaced the page-based `dma_map_ops` callbacks with physical-address callbacks. The VCA sources select the correct callback ABI at compile time and delegate all synthetic VOP DMA mappings to the real PLX PCI device.
+Install only one driver role per OS. The modules share names and both CSM and CSA claim `/sys/class/vca`. The RAM diagnostic image below builds its own node modules, so you can test the card with just the host packages installed.
 
-## Build dependencies
+## Build the packages
+
+Run these commands from the repository root. The build places all four packages in the parent directory.
 
 ```bash
 sudo apt update
-sudo apt install -y \
-  build-essential devscripts debhelper fakeroot dkms cmake g++ pkg-config python3 rsync \
-  linux-headers-$(uname -r) linux-headers-generic \
-  libboost-filesystem-dev libboost-thread-dev libboost-system-dev libboost-date-time-dev \
-  libboost-chrono-dev libboost-atomic-dev bash-completion
-```
-
-## Build packages
-
-```bash
-dpkg-buildpackage -us -uc -b
-```
-
-or:
-
-```bash
+sudo apt install build-essential debhelper fakeroot dkms cmake pkg-config python3 \
+  rsync bash-completion "linux-headers-$(uname -r)" \
+  libboost-filesystem-dev libboost-thread-dev libboost-system-dev \
+  libboost-date-time-dev libboost-chrono-dev libboost-atomic-dev
+python3 tests/test_network.py
 ./build_debs.sh
 ```
 
-Expected output in the parent directory:
+## Install or upgrade the host
 
-```text
-vca2-vcass-modules-dkms_2.3.26+ubuntu24.04.10_all.deb
-daemon-vca_2.3.26+ubuntu24.04.10_amd64.deb
-vca2-host_2.3.26+ubuntu24.04.10_all.deb
-```
-
-## Install
-
-If an older local build is installed, remove it first:
+For an upgrade, back up `/etc/vca_config.d` and check `dkms status -m vca2-vcass`. Schedule downtime, stop workloads and cleanly shut down all nodes before stopping `vcactl.service`. Its stop script requests node shutdown. Avoid unloading modules during I/O. If an earlier DKMS version remains registered, remove that specific version only after confirming that no installed kernel still needs it.
 
 ```bash
-sudo apt remove 'vca2-*' daemon-vca
-sudo dkms remove -m vca2-vcass -v 2.3.26+ubuntu24.04.10 --all 2>/dev/null || true
+version=$(dpkg-parsechangelog -SVersion)
+sudo apt install "linux-headers-$(uname -r)" \
+  "../vca2-vcass-modules-dkms_${version}_all.deb" \
+  "../daemon-vca_${version}_amd64.deb" \
+  "../vca2-host_${version}_all.deb"
+dkms status -m vca2-vcass
+modinfo -n plx87xx
 ```
 
-Then install:
+Installing a new DKMS package leaves already loaded modules in memory. On an upgrade, plan a host reboot or a controlled reload before testing. With Secure Boot enabled, confirm that the kernel trusts the signing key used by DKMS.
+
+The package enables `vcactl.service`. The supplied [XML](apps/vca_config.d/vca_config.xml) sets `auto-boot` to 1 and leaves image paths empty. For manual testing, set `<auto-boot>0</auto-boot>` in `/etc/vca_config.d/vca_config.xml` before starting the service. Inspect any existing boot paths, scripts and enabled block devices. Only trusted administrators should control the XML and membership of `vcausers`. Nodes execute configuration supplied by the host.
 
 ```bash
-sudo apt install \
-  ../vca2-vcass-modules-dkms_2.3.26+ubuntu24.04.10_all.deb \
-  ../daemon-vca_2.3.26+ubuntu24.04.10_amd64.deb \
-  ../vca2-host_2.3.26+ubuntu24.04.10_all.deb
-```
-
-## Load modules
-
-```bash
+lspci -nn | grep -Ei '10b5:87(49|17)|8086:295[2456]'
 sudo vca2-load-modules
-```
-
-The loader uses this order:
-
-```text
-vop_bus vop vca_csm_bus vca_mgr_bus vca_mgr_extd_bus vca_csa_bus
-vca_virtio vca_virtio_ring vca_vringh vca_virtio_net
-vcablkfe vcablk_bckend
-vca_csm vca_mgr vca_mgr_extd
-plx87xx_dma plx87xx
-```
-
-Do not load `vca_csa` on the host.
-
-## Verify
-
-```bash
-find /lib/modules/$(uname -r)/updates/dkms -name 'vop.ko*' -o -name 'plx87xx.ko*'
-sudo depmod -a
-sudo modprobe vop
-sudo modprobe plx87xx
+sudo systemctl start vcactl
+sudo vcactl info hw
 sudo vcactl status
 ```
 
-Expected base state after a successful host-side load:
+Allow about a minute for power sequencing and BIOS startup. A freshly initialized card can briefly report `power_off` or `bios_down`. Look for `bios_up` or `bios_ready` before issuing a boot command. Card and CPU numbers start at zero.
 
-```text
-Card: 0 Cpu: 0 STATE: bios_up
-Card: 0 Cpu: 1 STATE: bios_up
-Card: 0 Cpu: 2 STATE: bios_up
+## Boot one node in RAM
+
+Use a trusted VCA-compatible FAT image such as `../blkio.img` as the source for the EFI loader. The loader and images are supplied separately. The [builder](tools/diagnostic/build) uses the running host kernel, matching headers, static BusyBox, Bash, iproute2, i915 and 8250_dw. It requires a new output path. The diagnostic kernel disables the node IOMMU. The host IOMMU stayed enabled during validation.
+
+```bash
+sudo apt install busybox-static cpio dosfstools mtools zstd iproute2 kmod
+mcopy -i ../blkio.img ::EFI/BOOT/BOOTX64.EFI ./BOOTX64.EFI
+sudo mkdir -p /var/lib/vca
+sudo tools/diagnostic/build ./BOOTX64.EFI /var/lib/vca/diagnostic.img
+sudo vcactl wait-BIOS 0 0
+sudo vcactl boot 0 0 /var/lib/vca/diagnostic.img
+sudo vcactl status
 ```
+
+The image runs entirely in RAM and displays hardware, network and uptime information on Linux tty1 every five seconds. It has no persistent root filesystem or SSH server. Once the node agent starts, check the text display and network separately.
+
+```bash
+sudo vcactl console 0 0
+sudo vcactl network ip 0 0
+ping -c 3 172.31.1.1
+```
+
+Use `sudo watch -n 2 vcactl console 0 0` for periodic snapshots. The command uses the PCIe CSA channel and works without IP connectivity. It reads the last complete lines that fit in about 4 KiB of ASCII text. Both ends need the new protocol, and the node must have a running agent and readable `/dev/vcs1` and `/dev/vcsa1`. Keyboard input, graphics, firmware and early boot output are outside its scope.
+
+## Networking
+
+The udev rules mark VCA interfaces unmanaged by NetworkManager and ask systemd to configure them. Interface names can change with boot order. The host helper identifies each link by its driver and MAC, then reads the matching card and CPU in the XML.
+
+| Card 0 CPU | Default host address | Default node address |
+| --- | --- | --- |
+| 0 | 172.31.1.254/24 | 172.31.1.1/24 |
+| 1 | 172.31.2.254/24 | 172.31.2.1/24 |
+| 2 | 172.31.3.254/24 | 172.31.3.1/24 |
+
+```bash
+sudo vca-net --dry-run
+sudo vca-net 0 1
+sudo vca-net
+```
+
+The last command reapplies host configuration to all detected VCA links. It does not resend the node boot script or remove old addresses. Direct links use MTU 65521 and per-interface proxy ARP. The helper leaves the host default route, global forwarding and NAT unchanged. Check for subnet overlap before use. For bridging, create the Linux bridge first and set `bridge-interface` in the XML. The helper attaches the link and respects the bridge MTU. Bridge and DHCP modes still require hardware verification.
+
+## Troubleshooting
+
+| Symptom | First checks |
+| --- | --- |
+| No `/sys/class/vca/vca00` | Check PCI enumeration, `dkms status`, `modinfo -n plx87xx` and `sudo journalctl -k -b`. Confirm the host did not load `vca_csa`. |
+| BIOS ready but no OS | Check the EFI loader, GRUB paths and kernel/initramfs pair. Check `/var/log/vca/vcactl.log`. |
+| `os_ready` without networking | Check `systemctl status vcactl`, `/var/log/vca/vcactld.log`, `sudo vca-net --dry-run` and `journalctl -b -u 'vca-net@*'`. |
+| Console times out | Check the agent and CSA state using the [node guide](NODE_DKMS.md). An older agent may ignore the console request. |
+| `dma_hang` or DMAR errors | Stop new I/O. Record `sudo journalctl -k -b` and `grep . /sys/class/vca/vca*/device/dma_device/plx_dma_hang`. See the [validation notes](VALIDATION.md) before reloading drivers. |
 
 ## License
 
-The Intel VCA module and application source trees contain `COPYING` with GNU GPL version 2. Source headers also state GNU GPL version 2. The Debian packaging is distributed under the same license. In Debian copyright notation this package is treated as `GPL-2` / GPL version 2.
-
-## Card-side (node) DKMS package
-
-`vca2-vcass-node-modules-dkms` is a separate package for a Linux operating
-system running *inside* a VCA2 node.  It must not be installed on the PCIe
-host.  The package builds with `VCA_BUILD_ROLE=node` and installs the
-card-side PLX/VOP/CSA/virtio/BlockIO module topology, `vca_agent.sh`, a
-module-load policy, and an initramfs hook.
-
-The node package does not make a generic Ubuntu installation bootable by
-itself.  Install it in the node root filesystem, build the modules for the
-node kernel, run `depmod` and `update-initramfs`, then put that rootfs and its
-matching EFI/GRUB/kernel into a VCA node image.  For the first BlockIO boot,
-the generated initramfs must contain `vcablkfe`, `vop`, `vca_csa`, the VCA
-virtio modules and their PLX dependencies.
-
-To build only the node-side modules outside DKMS:
-
-```bash
-make -C /lib/modules/"$(uname -r)"/build \
-  M="$PWD/modules" \
-  VCA_BUILD_ROLE=node \
-  VCA_CARD_ARCH=l1om \
-  KERNWARNFLAGS= \
-  modules
-```
+GPL-2.0. See [COPYING for the drivers](modules/COPYING), [COPYING for the applications](apps/COPYING) and [Debian copyright](debian/copyright).
