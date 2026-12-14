@@ -463,7 +463,7 @@ vcablk_disk_async_request(struct vcablk_disk *dev, struct request *req,
 		goto end;
 	}
 
-	if (do_sync) {
+	if (do_sync && req_op(req) != REQ_OP_FLUSH) {
 		ret = vcablk_disk_request_step(dev, NULL, bio_context, REQUEST_SYNC, 0, 0, stop_f);
 		if (ret) {
 			ret = -EIO;
@@ -528,7 +528,7 @@ vcablk_disk_thread_stop(struct vcablk_disk *dev)
 {
 	int ret = kthread_should_stop();
 	if (ret) {
-		pr_warn("%s: %s Thread should stop\n", dev->gdisk->disk_name, __func__);
+		pr_debug("%s: stopping device %i\n", __func__, dev->dev_id);
 	}
 	return ret;
 }
@@ -576,11 +576,10 @@ vcablk_disk_queue_rq(struct blk_mq_hw_ctx *hctx,
 	if (!dev)
 		return BLK_STS_IOERR;
 
-	if (blk_rq_is_passthrough(req)) {
-		blk_mq_start_request(req);
-		blk_mq_end_request(req, BLK_STS_IOERR);
-		return BLK_STS_OK;
-	}
+	/* The wire protocol only implements reads, writes and sync. */
+	if (req_op(req) != REQ_OP_READ && req_op(req) != REQ_OP_WRITE &&
+	    req_op(req) != REQ_OP_FLUSH)
+		return BLK_STS_NOTSUPP;
 
 	spin_lock_irqsave(&dev->req_ring_lock, flags);
 	new_head = (dev->req_ring.head + 1) & REQ_RING_MASK;
@@ -695,14 +694,11 @@ vcablk_disk_stop(struct vcablk_disk *dev, bool force)
 {
 	int err = 0;
 
-	/* Check that device created a nd not stopped*/
+	/* Also unwind partial allocation before the gendisk was created. */
 	if (!dev)
 		return 0;
 
-	if (!dev->gdisk)
-		return 0;
-
-	pr_err("%s: dstroy device id %i\n", __func__, dev->dev_id);
+	pr_debug("%s: stopping device %i\n", __func__, dev->dev_id);
 	if (!force) {
 		spin_lock_irq(&dev->lock);
 		if (dev->ref_cnt > 0) {
@@ -722,6 +718,20 @@ vcablk_disk_stop(struct vcablk_disk *dev, bool force)
 			dev->gdisk_started = false;
 		}
 
+		if (dev->request_thread) {
+			kthread_stop(dev->request_thread);
+			dev->request_thread = NULL;
+		}
+	}
+
+	if (dev->bio_done_db >= 0) {
+		dev->fdev->hw_ops->free_irq(dev->fdev->parent, dev->bio_done_irq, dev);
+		dev->bio_done_irq = NULL;
+		dev->bio_done_db = -1;
+		flush_work(&dev->request_completion_work);
+	}
+
+	if (dev->gdisk) {
 		if (dev->bio_context_pool) {
 			void *ptr = NULL;
 			int itr;
@@ -745,8 +755,6 @@ vcablk_disk_stop(struct vcablk_disk *dev, bool force)
 		blk_mq_free_tag_set(&dev->tag_set);
 		dev->tag_set_initialized = false;
 	}
-	flush_work(&dev->request_completion_work);
-
 	return err;
 }
 
@@ -769,16 +777,11 @@ vcablk_disk_get_rings_ack(struct vcablk_disk *dev)
 int
 vcablk_disk_destroy(struct vcablk_disk *dev)
 {
-	struct vcablk_dev* fdev;
 	int err = 0;
-	int dev_id;
 
 	/* Check that device created */
 	if (!dev)
 		return -ENODEV;
-
-	fdev = dev->fdev;
-	dev_id = dev->dev_id;
 
 	err = vcablk_disk_stop(dev, true);
 
@@ -787,19 +790,8 @@ vcablk_disk_destroy(struct vcablk_disk *dev)
 
 	pr_debug("%s: destroy device id %i\n", __func__, dev->dev_id);
 
-	if (dev->request_thread) {
-		kthread_stop(dev->request_thread);
-		dev->request_thread = NULL;
-	}
-
 	vcablk_pool_deinit(dev->bio_context_pool);
 	dev->bio_context_pool = NULL;
-
-	if (dev->bio_done_db >= 0) {
-		fdev->hw_ops->free_irq(fdev->parent,dev->bio_done_irq, dev);
-		dev->bio_done_db = -1;
-		dev->bio_done_irq = NULL;
-	}
 
 	if (dev->queue) {
 		dev->queue = NULL;
@@ -905,9 +897,9 @@ vcablk_disk_create(struct vcablk_dev* fdev, int uniq_id, size_t size, bool read_
 	spin_lock_init(&dev->lock);
 	dev->fdev = fdev;
 
-	dev->bio_done_db = bio_done_db;
+	dev->bio_done_db = -1;
 
-	if (dev->bio_done_db < 0) {
+	if (bio_done_db < 0) {
 		pr_err("%s: Can not get Doorbell\n", __func__);
 		err = -ENODEV;
 		goto err;
@@ -931,15 +923,19 @@ vcablk_disk_create(struct vcablk_dev* fdev, int uniq_id, size_t size, bool read_
 
 	dev->split_request_error = 0;
 
+	INIT_WORK(&dev->request_completion_work, vcablk_disk_request_completion_handler);
+	dev->completion_ring = completion_ring;
 	dev->bio_done_irq =
 			fdev->hw_ops->request_irq(fdev->parent, vcablk_disk_ack_irq,
-					"IRQ_DONE_ACK", dev, dev->bio_done_db);
+					"IRQ_DONE_ACK", dev, bio_done_db);
 
 	if (IS_ERR(dev->bio_done_irq)) {
 		dev->bio_done_irq = NULL;
 		err =-EIO;
 		goto err;
 	}
+
+	dev->bio_done_db = bio_done_db;
 
 	/* Set size of disk */
 	dev->hardsect_size = hardsect_size; /* Base size of block */
@@ -987,6 +983,9 @@ vcablk_disk_create(struct vcablk_dev* fdev, int uniq_id, size_t size, bool read_
 #if LINUX_VERSION_CODE >= KERNEL_VERSION(6, 9, 0)
 	{
 		struct queue_limits lim = {
+#ifdef BLK_FEAT_WRITE_CACHE
+			.features = BLK_FEAT_WRITE_CACHE,
+#endif
 			.logical_block_size = SECTOR_SIZE,
 			.physical_block_size = SECTOR_SIZE,
 		};
@@ -1003,6 +1002,9 @@ vcablk_disk_create(struct vcablk_dev* fdev, int uniq_id, size_t size, bool read_
 	}
 	dev->queue = disk->queue;
 	dev->queue->queuedata = dev;
+#ifndef BLK_FEAT_WRITE_CACHE
+	blk_queue_write_cache(dev->queue, true, false);
+#endif
 
 #if LINUX_VERSION_CODE < KERNEL_VERSION(6, 9, 0)
 	blk_queue_logical_block_size(dev->queue, dev->hardsect_size);
@@ -1025,11 +1027,8 @@ vcablk_disk_create(struct vcablk_dev* fdev, int uniq_id, size_t size, bool read_
 		goto err;
 	}
 
-	INIT_WORK(&dev->request_completion_work, vcablk_disk_request_completion_handler);
-
 	dev->request_ring = ring_req;
 	dev->request_ring_alloc = ring_req->last_add;
-	dev->completion_ring = completion_ring;
 	dev->request_db = request_db;
 
 	dev->gdisk_started = false;

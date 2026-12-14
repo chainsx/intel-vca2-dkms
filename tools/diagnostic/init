@@ -1,0 +1,49 @@
+#!/bin/busybox sh
+# SPDX-License-Identifier: GPL-2.0
+export PATH=/usr/sbin:/bin
+/bin/busybox --install -s /bin
+mount -t devtmpfs devtmpfs /dev
+mount -t proc proc /proc
+mount -t sysfs sysfs /sys
+exec >/dev/console 2>&1
+for m in $(cat /list); do insmod "/$m.ko"; done
+for i in $(seq 1 60); do
+    [ -e /sys/class/vca/vca/csa_mem ] && break
+    sleep 1
+done
+# Service requests even if the network or i915 fails.
+bash /usr/sbin/vca_agent.sh foreground &
+(
+    for i in $(seq 1 120); do
+        for dev in /sys/class/net/*; do
+            case "$(readlink "$dev/device/driver")" in
+                */vca_virtio_net) exec bash /usr/sbin/vca_eth_cfg.sh "${dev##*/}" ;;
+            esac
+        done
+        sleep 1
+    done
+) &
+for m in $(cat /graphics); do insmod "/$m"; done
+while :; do
+    {
+        printf '\033[2J\033[HIntel VCA2 diagnostic  %s  %s\n' "$(hostname)" "$(uname -r)"
+        grep -m1 'model name' /proc/cpuinfo
+        grep MemTotal /proc/meminfo
+        for d in /sys/bus/pci/devices/*; do
+            case "$(cat "$d/class")" in
+                0x03*|0x0700*) echo "${d##*/} $(cat "$d/class" "$d/vendor" "$d/device" | xargs) $(basename "$(readlink "$d/driver")")" ;;
+            esac
+        done
+        echo "UARTs detected (8250)"
+        grep 'uart:' /proc/tty/driver/serial | grep -v unknown
+        echo "DRM and framebuffer"
+        ls /dev/dri 2>/dev/null
+        cat /proc/fb
+        for f in /sys/class/drm/*/status; do
+            [ -e "$f" ] && echo "$f $(cat "$f")"
+        done
+        /bin/ip -br addr
+        cat /proc/uptime
+    } >/dev/tty1
+    sleep 5
+done

@@ -124,12 +124,14 @@ plxv_pci_probe(struct pci_dev *pdev, const struct pci_device_id *pdev_id)
 	rc = device_create_file(&pdev->dev, &dev_attr_plx_dma_hang);
 	if (rc) {
 		dev_err(&pdev->dev,
-			"failed to create dma_hand file, rc: %d\n", rc);
+			"failed to create plx_dma_hang file, rc: %d\n", rc);
+		plx_dma_remove(dma_dev);
 		goto free_device;
 	}
 
 	return 0;
 free_device:
+	pci_set_drvdata(pdev, NULL);
 	kfree(dma_dev);
 done:
 	return rc;
@@ -158,8 +160,10 @@ static int __init plxv_pci_init(void)
 
 	plx_dma_dbg = debugfs_create_dir(KBUILD_MODNAME, NULL);
 	rc = pci_register_driver(&plxv_pci_driver);
-	if (rc)
+	if (rc) {
+		debugfs_remove_recursive(plx_dma_dbg);
 		pr_err("%s %d rc %x\n", __func__, __LINE__, rc);
+	}
 	return rc;
 }
 

@@ -81,7 +81,7 @@
 #define RM_FORCE	"rm -f"
 #define DOUBLE_AMPERSAND	"&&"
 
-#define INTERFACE_NAME	"eth0"
+#define INTERFACE_NAME	"\"${VCA_IFACE:-eth0}\""
 #define MTU_VALUE	"65521"
 
 #define NO_CARD	-1

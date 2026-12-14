@@ -254,6 +254,7 @@ execute_process(
 )
 # files to be install after build target "install"
 install(FILES ${PROJECT_SOURCE_DIR}/services/vcactl.service			PERMISSIONS ${rw_r__r__} DESTINATION ${DESTDIR}${services_dir_systemd})
+install(FILES ${PROJECT_SOURCE_DIR}/services/vca-net@.service			PERMISSIONS ${rw_r__r__} DESTINATION ${DESTDIR}${services_dir_systemd})
 install(TARGETS vcactl vcactld
 	RUNTIME DESTINATION ${DESTDIR}${sbindir}
 	PERMISSIONS ${rwxrwxrwx})
@@ -277,6 +278,7 @@ install(FILES ${PROJECT_SOURCE_DIR}/xen_scripts/windows_card_gfx_vm.hvm         
 install(FILES ${PROJECT_SOURCE_DIR}/xen_scripts/vca_start_card_domu.sh          PERMISSIONS ${rwxr_x___} DESTINATION ${DESTDIR}${sbindir})
 install(FILES ${PROJECT_SOURCE_DIR}/bash_completion/vcactl                      PERMISSIONS ${rw_r__r__} DESTINATION ${DESTDIR}${compl_dir})
 install(FILES ${PROJECT_SOURCE_DIR}/scripts/vca_eth_ifup.sh                     PERMISSIONS ${rwxrwxr__} DESTINATION ${DESTDIR}${sbindir})
+install(FILES ${PROJECT_SOURCE_DIR}/scripts/vca-net                     PERMISSIONS ${rwxrwxr__} DESTINATION ${DESTDIR}${sbindir})
 install(FILES ${PROJECT_SOURCE_DIR}/scripts/make_config.py                      PERMISSIONS ${rwxrwxr__} DESTINATION ${DESTDIR}${vcalibdir})
 install(FILES ${PROJECT_SOURCE_DIR}/scripts/vca_config_upgrade.sh               PERMISSIONS ${rwxrwxr__} DESTINATION ${DESTDIR}${sbindir})
 install(FILES ${PROJECT_SOURCE_DIR}/kvm_scripts/vca_start_card_kvm.sh		PERMISSIONS ${rwxr_x___} DESTINATION ${DESTDIR}${sbindir})

@@ -122,6 +122,7 @@ media_transfer_file(struct vcablk_media *media, unsigned long sector,
 	if (!likely(nbytes == nbytesdone)) {
 		pr_warn("%s: %s ERROR nbytes %lu nbytesdone %li\n",
 				media->file_path, __func__, nbytes, nbytesdone);
+		return nbytesdone < 0 ? nbytesdone : -EIO;
 	}
 
 	return 0;

@@ -67,17 +67,20 @@ static ssize_t
 net_config_show(struct device *dev, struct device_attribute *attr,
 		 char *buf)
 {
-	ssize_t count;
-	void * addr;
-
 	struct vca_csm_device *cdev = dev_get_drvdata(dev);
+	size_t count;
+	const char *addr;
+	ssize_t len = 0;
 
 	if (!cdev)
 		return -EINVAL;
 
+	mutex_lock(&cdev->vca_csm_mutex);
 	addr = cdev->hw_ops->get_net_config(cdev, &count);
-
-	return scnprintf(buf, count, "%s\n", (char*)addr);
+	if (addr && count)
+		len = sysfs_emit(buf, "%.*s\n", (int)min_t(size_t, count, PAGE_SIZE - 2), addr);
+	mutex_unlock(&cdev->vca_csm_mutex);
+	return len;
 }
 
 static ssize_t
@@ -103,17 +106,20 @@ static ssize_t
 net_config_windows_show(struct device *dev, struct device_attribute *attr,
 	char *buf)
 {
-	ssize_t count;
-	void * addr;
-
 	struct vca_csm_device *cdev = dev_get_drvdata(dev);
+	size_t count;
+	const char *addr;
+	ssize_t len = 0;
 
 	if (!cdev)
 		return -EINVAL;
 
+	mutex_lock(&cdev->vca_csm_mutex);
 	addr = cdev->hw_ops->get_net_config_windows(cdev, &count);
-
-	return scnprintf(buf, count, "%s\n", (char*)addr);
+	if (addr && count)
+		len = sysfs_emit(buf, "%.*s\n", (int)min_t(size_t, count, PAGE_SIZE - 2), addr);
+	mutex_unlock(&cdev->vca_csm_mutex);
+	return len;
 }
 
 static ssize_t
@@ -139,17 +145,20 @@ static ssize_t
 sys_config_show(struct device *dev, struct device_attribute *attr,
 		 char *buf)
 {
-	ssize_t count;
-	void * addr;
-
 	struct vca_csm_device *cdev = dev_get_drvdata(dev);
+	size_t count;
+	const char *addr;
+	ssize_t len = 0;
 
 	if (!cdev)
 		return -EINVAL;
 
+	mutex_lock(&cdev->vca_csm_mutex);
 	addr = cdev->hw_ops->get_sys_config(cdev, &count);
-
-	return scnprintf(buf, count, "%s\n", (char*)addr);
+	if (addr && count)
+		len = sysfs_emit(buf, "%.*s\n", (int)min_t(size_t, count, PAGE_SIZE - 2), addr);
+	mutex_unlock(&cdev->vca_csm_mutex);
+	return len;
 }
 
 static ssize_t
@@ -171,8 +180,8 @@ sys_config_store(struct device *dev, struct device_attribute *attr,
 }
 static DEVICE_ATTR(sys_config, PERMISSION_WRITE_READ, sys_config_show, sys_config_store);
 
-const static char* link_up_str = "up\n";
-const static char* link_down_str = "down\n";
+static const char* link_up_str = "up\n";
+static const char* link_down_str = "down\n";
 static ssize_t
 link_state_show(struct device *dev, struct device_attribute *attr,
 		 char *buf)

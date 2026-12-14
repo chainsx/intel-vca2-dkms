@@ -1,0 +1,93 @@
+#!/usr/bin/python3
+# SPDX-License-Identifier: GPL-2.0
+"""Configure host VCA links from the same XML used by vcactl."""
+import argparse
+from ipaddress import IPv4Address, IPv4Interface
+from pathlib import Path
+import re
+import shlex
+import subprocess
+import sys
+import xml.etree.ElementTree as ET
+
+NET = Path('/sys/class/net')
+CONFIG = Path('/etc/vca_config.d/vca_config.xml')
+
+
+def links():
+    for dev in sorted(NET.iterdir()):
+        if (dev / 'device/driver').resolve().name != 'vca_virtio_net':
+            continue
+        mac = (dev / 'address').read_text().strip()
+        match = re.fullmatch(r'fe:00:00:00:0([1-8]):0([1-3])', mac)
+        if match:
+            yield (int(match[1]) - 1, int(match[2]) - 1), dev
+
+
+def plan(root, card, cpu, dev):
+    cfg = root.find(f"./card[@id='{card}']/cpu[@id='{cpu}']")
+    if cfg is None:
+        raise ValueError(f'missing configuration for {card}:{cpu}')
+    name = dev.name
+    bridge = cfg.findtext('bridge-interface', '').strip()
+    master = dev / 'master'
+    if master.is_symlink() and master.resolve().name != bridge:
+        raise ValueError(f'{name} already belongs to {master.resolve().name}')
+    link = ['link', 'set', 'dev', name]
+    if bridge:
+        if not re.fullmatch(r'[\w.-]{1,15}', bridge) or not (NET / bridge / 'bridge').is_dir():
+            raise ValueError(f'invalid bridge {bridge!r}')
+        mtu = str(min(65521, int((NET / bridge / 'mtu').read_text())))
+        return [link + ['mtu', mtu], link + ['master', bridge], link + ['up']]
+
+    host = IPv4Interface(f"{cfg.findtext('host-ip')}/{cfg.findtext('host-mask')}")
+    peer = IPv4Address(cfg.findtext('ip', '').strip())
+    if host.ip == peer or peer.is_multicast or peer.is_unspecified:
+        raise ValueError(f'invalid peer {peer}')
+    # ip addr installs the connected route. Only add a route for an off-link peer.
+    commands = [link + ['mtu', '65521'], ['addr', 'replace', str(host), 'dev', name],
+                link + ['up']]
+    if peer not in host.network:
+        commands.append(['route', 'replace', f'{peer}/32', 'dev', name])
+    return commands
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--dry-run', action='store_true')
+    group = parser.add_mutually_exclusive_group()
+    group.add_argument('--interface')
+    group.add_argument('--devpath')
+    parser.add_argument('ids', type=int, nargs='*', metavar='ID')
+    args = parser.parse_args()
+    if args.ids and (len(args.ids) != 2 or args.interface or args.devpath):
+        parser.error('specify CARD CPU or a single interface')
+    root = ET.parse(CONFIG).getroot()
+    plans = []
+    for ids, dev in links():
+        if args.ids and tuple(args.ids) != ids:
+            continue
+        if args.interface and dev.name != args.interface:
+            continue
+        if args.devpath and str(dev.resolve()) != '/sys' + args.devpath:
+            continue
+        plans.append((dev, plan(root, *ids, dev)))
+    if not plans:
+        raise ValueError('no matching VCA interface')
+    for dev, commands in plans:
+        for cmd in commands:
+            print(shlex.join(['ip', *cmd]), flush=True)
+            if not args.dry_run:
+                subprocess.run(['/usr/sbin/ip', *cmd], check=True)
+        if any(cmd[0] == 'addr' for cmd in commands):
+            proxy = Path('/proc/sys/net/ipv4/conf') / dev.name / 'proxy_arp'
+            print(f'echo 1 > {proxy}')
+            if not args.dry_run:
+                proxy.write_text('1\n')
+
+
+if __name__ == '__main__':
+    try:
+        main()
+    except (ValueError, OSError, ET.ParseError, subprocess.CalledProcessError) as exc:
+        sys.exit(f'vca-net: {exc}')

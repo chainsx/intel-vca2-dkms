@@ -38,6 +38,6 @@ enum disk_state vcablk_bcknd_disk_get_state(struct vcablk_bcknd_disk *bckd);
 wait_queue_head_t* vcablk_bcknd_disk_get_probe_queue(struct vcablk_bcknd_disk *bckd);
 
 const struct vcablk_media* vcablk_bcknd_disk_get_media(struct vcablk_bcknd_disk *bckd);
-const int vcablk_bcknd_disk_get_id(struct vcablk_bcknd_disk *bckd);
+int vcablk_bcknd_disk_get_id(struct vcablk_bcknd_disk *bckd);
 
 #endif /* __VCA_BLK_BACKEND_DISK_H__ */

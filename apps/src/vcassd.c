@@ -164,7 +164,9 @@ static void *init_vca(void *arg)
 		while (vca->init_virtio_dev == false) {
 			if (vca->init_ti.finish)
 				goto finish;
-			if (is_first_try == false && get_vca_state(vca) == VCA_NET_DEV_DOWN) {
+			/* A VOP add event can precede daemon startup. */
+			int state = is_first_try ? -1 : get_vca_state(vca);
+			if (state == VCA_NET_DEV_DOWN || state == VCA_OS_READY) {
 				vca->init_virtio_dev = true;
 				is_first_try = true;
 			}

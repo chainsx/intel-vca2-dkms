@@ -1692,70 +1692,52 @@ unlock:
 
 void plx_clear_dma_mapped_mem(struct plx_device * xdev, __u64 * dma_addr, __u32 * size, u64 * virt_addr)
 {
-	int pages_num = DIV_ROUND_UP(*size, PAGE_SIZE);
+	u32 bytes = *size;
 
-	if (pages_num) {
-		dma_unmap_single(&xdev->pdev->dev, *dma_addr,
-			*size, DMA_BIDIRECTIONAL);
-		free_pages(*virt_addr, get_order(pages_num));
-	}
+	if (!bytes || !*virt_addr)
+		return;
+
+	*size = 0;
+	wmb();
+	dma_unmap_single(&xdev->pdev->dev, *dma_addr, bytes, DMA_BIDIRECTIONAL);
+	free_pages(*virt_addr, get_order(bytes));
+	*virt_addr = 0;
+	*dma_addr = 0;
 }
 
 ssize_t plx_set_config_file(struct plx_device *xdev, const char *buf,
-	size_t count, __u64 * dma_addr, __u32 * size, u64 * virt_addr)
+	size_t count, __u64 *dma_addr, __u32 *size, u64 *virt_addr)
 {
-	char *config_file;
-	void * addr;
-	ssize_t old_pages_num;
-	ssize_t pages_num = DIV_ROUND_UP(count + 1, PAGE_SIZE);
+	struct device *dev = &xdev->pdev->dev;
+	char *config;
+	dma_addr_t mapping;
 
-	dev_dbg(&xdev->pdev->dev, "writing: %s :%d", buf, (int)count);
+	/* The peer reads into a single sysfs page, including the terminator. */
+	if (!count || count >= PAGE_SIZE)
+		return -EINVAL;
 
-	/* if already exist, then delete */
-	if (*size) {
-		old_pages_num = DIV_ROUND_UP(*size, PAGE_SIZE);
+	config = (char *)__get_dma_pages(GFP_KERNEL | __GFP_ZERO,
+					 get_order(count + 1));
+	if (!config)
+		return -ENOMEM;
 
-		dma_unmap_single(&xdev->pdev->dev, *dma_addr, *size,
-			DMA_BIDIRECTIONAL);
-		free_pages(*virt_addr, get_order(old_pages_num));
+	memcpy(config, buf, count);
+	if (config[count - 1] == '\n')
+		config[count - 1] = '\0';
 
-		*dma_addr = 0;
-		*virt_addr = 0;
-		*size = 0;
+	mapping = dma_map_single(dev, config, count + 1, DMA_BIDIRECTIONAL);
+	if (dma_mapping_error(dev, mapping)) {
+		free_pages((unsigned long)config, get_order(count + 1));
+		return -EIO;
 	}
 
-	addr = (void *)__get_dma_pages(GFP_KERNEL | __GFP_ZERO,
-				       get_order(pages_num));
-
-	if (!addr) {
-		count = -ENOMEM;
-		goto finish;
-	}
-
-	config_file = (char*)addr;
-
-	memcpy_toio(config_file, buf, count);
-
-	if (config_file[count - 1] == '\n')
-		config_file[count - 1] = '\0';
-	else
-		config_file[count] = '\0';
-
-	*virt_addr = (unsigned long long)addr;
-	*dma_addr = dma_map_single(&xdev->pdev->dev, addr, count + 1,
-		DMA_BIDIRECTIONAL);
+	/* Keep the previous mapping intact until its replacement is ready. */
+	plx_clear_dma_mapped_mem(xdev, dma_addr, size, virt_addr);
+	*virt_addr = (unsigned long)config;
+	*dma_addr = mapping;
+	wmb();
 	*size = count + 1;
-
-	CHECK_DMA_ZONE(&xdev->pdev->dev, *dma_addr);
-
-	if (dma_mapping_error(&xdev->pdev->dev, *dma_addr)) {
-		dev_err(&xdev->pdev->dev,
-			"dma_map_single failed in %s!\n",
-			__func__);
-	}
-
-	smp_wmb();
-finish:
+	wmb();
 	return count;
 }
 
@@ -1773,18 +1755,21 @@ finish:
 ssize_t plx_read_dma_mapped_mem(struct plx_device *xdev,
 	__u64 * dma_addr, __u32 * dma_size, char *out_buf, ssize_t out_buf_size)
 {
-	ssize_t dma_size_read = readq(dma_size);
+	ssize_t dma_size_read = readl(dma_size);
 	ssize_t size = min(dma_size_read, out_buf_size - 1);
 	ssize_t count = 0;
 	char *mem;
 
 
-	if (out_buf_size == 0) {
+	if (out_buf_size <= 1) {
 		dev_err(&xdev->pdev->dev,
 			"%s empty output buffer!\n",
 			__func__);
 		return 0;
 	}
+
+	if (!size)
+		return 0;
 
 	mem = plx_ioremap(xdev, *dma_addr, size);
 	if (!mem)

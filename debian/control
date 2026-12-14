@@ -58,11 +58,14 @@ Depends:
  make,
  gcc,
  linux-headers-generic | linux-headers,
+ iproute2,
  initramfs-tools
+Recommends: lm-sensors
+Suggests: isc-dhcp-client
 Provides:
  vcass-node-modules
 Conflicts:
- vcass-node-modules
+ vcass-node-modules, vca2-vcass-modules-dkms
 Replaces:
  vcass-node-modules
 Description: Intel VCA2 node kernel modules and agent as DKMS source
@@ -87,10 +90,9 @@ Depends:
  systemd,
  udev,
  python3,
- bridge-utils,
+ iproute2,
  mtools,
  pciutils,
- ipcalc,
  gdisk,
  coreutils,
  findutils,

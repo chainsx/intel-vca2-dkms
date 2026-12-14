@@ -103,18 +103,11 @@ void plx_free_interrupts(struct plx_device *xdev, struct pci_dev *pdev);
  */
 static inline int plx_irq_set_affinity_node_hint (struct pci_dev *pdev)
 {
-	int rc = 0;
-	const struct cpumask *irqmask;
-/* FIXME: pcibus to node mapping */
-	/* pcibus_to_node does not work on GZP systems. Need to investigate this
-	 or implement workaround rather than assume two CPU system */
-	int node = (pdev->bus->number > 0x7f) ? 1 : 0;
+	int node = dev_to_node(&pdev->dev);
 
-	if (node != -1) {
-		irqmask = cpumask_of_node(node);
-		rc = irq_set_affinity_hint(pdev->irq, irqmask);
-	}
-	return rc;
+	if (node == NUMA_NO_NODE || !node_online(node))
+		return 0;
+	return irq_set_affinity_hint(pdev->irq, cpumask_of_node(node));
 }
 
 /**

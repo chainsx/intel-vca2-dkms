@@ -347,10 +347,8 @@ static int plx_setup_intx(struct plx_device *xdev, struct pci_dev *pdev)
 	if (rc)
 		goto err;
 
-	rc = plx_irq_set_affinity_node_hint(pdev);
-
-        if (rc)
-            goto err;
+	if (plx_irq_set_affinity_node_hint(pdev))
+		dev_dbg(&pdev->dev, "IRQ affinity hint unavailable\n");
 
 	dev_dbg(&pdev->dev, "intx irq setup\n");
 	return 0;

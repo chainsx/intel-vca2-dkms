@@ -38,13 +38,13 @@ VCA_BUILD_ROLE ?= host
 export VCA_BUILD_ROLE
 
 .PHONY: all install modules
-.PHONY: modules_install conf_install dev_install kdev_install
+.PHONY: clean modules modules_install conf_install dev_install kdev_install
 
 all: modules
 
 install: modules_install conf_install kdev_install
 
-modules modules_install: %:
+clean modules modules_install: %:
 	$(MAKE) -C $(KERNEL_SRC) M=$(CURDIR) $* \
 		INSTALL_MOD_PATH=$(DESTDIR)
 
@@ -66,6 +66,7 @@ endif
 	$(INSTALL_d) $(DESTDIR)$(services_dir)
 	$(INSTALL_x) scripts/vca_agent.service $(DESTDIR)$(services_dir)
 	$(INSTALL_x) scripts/vca_agent.sh $(DESTDIR)$(base_sbindir)
+	$(INSTALL_x) scripts/vca-console $(DESTDIR)$(base_sbindir)
 	$(INSTALL_x) scripts/vca_elog.py $(DESTDIR)$(base_sbindir)/vca_elog.py
 dev_install:
 	$(INSTALL_d) $(DESTDIR)$(includedir)/vca

@@ -24,7 +24,7 @@ override_dh_auto_configure:
 		-DVCASS_ENABLE_WERROR=OFF
 
 override_dh_auto_build:
-	$(MAKE) -C $(APP_BUILD_DIR)
+	$(MAKE) -C $(APP_BUILD_DIR) -j$(or $(patsubst parallel=%,%,$(filter parallel=%,$(DEB_BUILD_OPTIONS))),1)
 
 override_dh_auto_install:
 	# DKMS source package
@@ -55,6 +55,9 @@ override_dh_auto_install:
 	install -d debian/vca2-vcass-node-modules-dkms/etc/modules-load.d
 	install -m 0644 debian/vca2-node.modules-load debian/vca2-vcass-node-modules-dkms/etc/modules-load.d/vca2-node.conf
 	install -d debian/vca2-vcass-node-modules-dkms/usr/sbin
+	install -m 0755 modules/scripts/vca-console modules/scripts/vca_eth_cfg.sh debian/vca2-vcass-node-modules-dkms/usr/sbin/
+	install -D -m 0644 debian/97-vca-node.rules debian/vca2-vcass-node-modules-dkms/lib/udev/rules.d/97-vca-node.rules
+	install -D -m 0644 debian/vca-node-net@.service debian/vca2-vcass-node-modules-dkms/lib/systemd/system/vca-node-net@.service
 	install -m 0755 modules/scripts/vca_agent.sh debian/vca2-vcass-node-modules-dkms/usr/sbin/vca_agent.sh
 	install -m 0755 modules/scripts/vca_elog.py debian/vca2-vcass-node-modules-dkms/usr/sbin/vca_elog.py
 	install -d debian/vca2-vcass-node-modules-dkms/lib/systemd/system
@@ -69,6 +72,7 @@ override_dh_auto_install:
 	install -m 0755 $(APP_BUILD_DIR)/bin/vcactl debian/daemon-vca/usr/sbin/vcactl
 	install -m 0755 $(APP_BUILD_DIR)/bin/vcactld debian/daemon-vca/usr/sbin/vcactld
 	install -m 0755 apps/scripts/vca_config_upgrade.sh debian/daemon-vca/usr/sbin/vca_config_upgrade.sh
+	install -m 0755 apps/scripts/vca-net debian/daemon-vca/usr/sbin/vca-net
 	install -m 0755 apps/scripts/vca_eth_ifup.sh debian/daemon-vca/usr/sbin/vca_eth_ifup.sh
 	install -m 0755 apps/tools/vca_image_resize.sh debian/daemon-vca/usr/sbin/vca_image_resize.sh
 	install -m 0755 apps/kvm_scripts/vca_kvmgtctl.sh debian/daemon-vca/usr/sbin/vca_kvmgtctl.sh
@@ -97,6 +101,7 @@ override_dh_auto_install:
 	install -m 0664 apps/vca_config.d/ClearSMBiosEventLogImage.img debian/daemon-vca/etc/vca_config.d/ClearSMBiosEventLogImage.img
 
 	install -d debian/daemon-vca/lib/systemd/system
+	install -m 0644 apps/services/vca-net@.service debian/daemon-vca/lib/systemd/system/
 	install -m 0644 apps/services/vcactl.service debian/daemon-vca/lib/systemd/system/vcactl.service
 	install -d debian/daemon-vca/lib/udev/rules.d
 	install -m 0644 apps/rules/*.rules debian/daemon-vca/lib/udev/rules.d/

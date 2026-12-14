@@ -138,6 +138,7 @@ struct vcablk_bcknd_disk {
 
 	struct vcablk_request request_buff[VCABLK_MAX_PARTS_PER_REQUEST];
 
+	spinlock_t buffer_lock;
 	vcablk_pool_t *transfer_buffer_pool;
 	wait_queue_head_t transfer_buffer_pool_wq;
 
@@ -243,7 +244,10 @@ vcablk_bcknd_disk_send_response(struct vcablk_bcknd_disk *bckd,
 			err = -EIO;
 			goto exit;
 		}
+		spin_unlock_irqrestore(&bckd->send_resp_lock, lock_flags);
 		msleep(10);
+		spin_lock_irqsave(&bckd->send_resp_lock, lock_flags);
+		last_add = completion_ring->last_add;
 	}
 
 	pr_debug("%s:  cookie %u, ret %i \n", __func__, cookie, ret);
@@ -263,6 +267,16 @@ vcablk_bcknd_disk_send_response(struct vcablk_bcknd_disk *bckd,
 exit:
 	spin_unlock_irqrestore(&bckd->send_resp_lock, lock_flags);
 	return err;
+}
+
+static void vcablk_put_transfer(struct vcablk_bcknd_disk *bckd,
+				transfer_parameters_t *params)
+{
+	/* Both the completion worker and the request error path return buffers. */
+	spin_lock(&bckd->buffer_lock);
+	vcablk_pool_push(bckd->transfer_buffer_pool, params);
+	spin_unlock(&bckd->buffer_lock);
+	wake_up(&bckd->transfer_buffer_pool_wq);
 }
 
 static void vca_bcknd_complete_transfer(transfer_parameters_t *dma_args)
@@ -290,8 +304,7 @@ static void vca_bcknd_complete_transfer(transfer_parameters_t *dma_args)
 		vcablk_bcknd_disk_send_response(data->bckd, data->response_cookie, err);
 	}
 
-	vcablk_pool_push(data->bckd->transfer_buffer_pool, dma_args);
-	wake_up(&data->bckd->transfer_buffer_pool_wq);
+	vcablk_put_transfer(data->bckd, dma_args);
 }
 
 static void vca_bcknd_callback_dma(void *arg)
@@ -340,7 +353,9 @@ static transfer_parameters_t
 {
 	transfer_parameters_t *result = NULL;
 	while(result == NULL) {
+		spin_lock(&bckd->buffer_lock);
 		result = vcablk_pool_pop(bckd->transfer_buffer_pool, NULL);
+		spin_unlock(&bckd->buffer_lock);
 		if (result != NULL) {
 			BUG_ON(result->tx);
 			break;
@@ -497,6 +512,7 @@ static int vcablk_bcknd_transfer(struct vcablk_bcknd_disk *bckd,
 			ret = vcablk_media_transfer(bckd->media, sector, nsec,
 					transfer_params->buffer.buffer, write);
 			if (ret) {
+				vcablk_put_transfer(bckd, transfer_params);
 				printk(KERN_ERR "%s: error in vcablk_media_transfer: %d", __func__, ret);
 				break;
 			}
@@ -506,6 +522,7 @@ static int vcablk_bcknd_transfer(struct vcablk_bcknd_disk *bckd,
 				(void *) offset_ptr, bytes);
 
 		if (ret) {
+			vcablk_put_transfer(bckd, transfer_params);
 			printk(KERN_ERR "%s: DMA transfer error %i Backend %i "
 					"response_cookie %i.\n",
 					__func__, ret, bckd->bcknd_id, response_cookie);
@@ -539,7 +556,7 @@ vcablk_bcknd_disk_get_media(struct vcablk_bcknd_disk *bckd)
 	return bckd->media;
 }
 
-const int
+int
 vcablk_bcknd_disk_get_id(struct vcablk_bcknd_disk *bckd)
 {
 	return bckd->bcknd_id;
@@ -574,12 +591,12 @@ vcablk_bcknd_disk_request_get_info(struct vcablk_bcknd_disk *bckd,
 	*out_sync_before = false;
 	*out_sync_after = (request_buff[size-1].request_type == REQUEST_SYNC);
 	if (request->request_type == REQUEST_SYNC) {
+		*out_sync_before = true;
 		if (size == 1) {
 			*out_sector = 0;
 			*out_type = REQUEST_SYNC;
 			return 0;
 		}
-		*out_sync_before = true;
 		++request; // ok since size > 1
 	}
 	check_sector = request->sector;
@@ -681,13 +698,25 @@ vcablk_bcknd_disk_request(struct vcablk_bcknd_disk *bckd,
 
 	if (sync_before) {
 		++id;
-		WARN_ONCE(1, "%s: SYNC not fully implemented for ASYNC DMA!\n", __func__);
+		/* DMA is synchronous, but the media writes run on a second
+		 * thread. Drain them before issuing a file flush. */
+		if (bckd->transfer_ring) {
+			struct vcablk_ring *ring = bckd->transfer_ring;
+
+			wait_event(bckd->transfer_wq,
+				smp_load_acquire(&ring->last_used) == READ_ONCE(ring->last_add) ||
+				kthread_should_stop());
+			if (kthread_should_stop()) {
+				err = -EIO;
+				goto send_response;
+			}
+		}
 		pr_debug("%s: cookie %u request 0/%i physBuff 0x%p, req_type %i\n",
 				__func__, req_cookie, size,
 				(void*) request_buff->phys_buff, request_buff->request_type);
 		err = vcablk_media_sync(bckd->media);
-		/* there will be no other request part to send response if size==1 */
-		if (err || size == 1)
+		/* Flush-only requests have no transfer callback to reply. */
+		if (err || req_type == REQUEST_SYNC)
 			goto send_response;
 	}
 	if (sync_after)
@@ -872,7 +901,8 @@ static int vcablk_bcknd_disk_make_transfer_thread(void *data)
 		vca_bcknd_complete_transfer(trans_param);
 		last_used = VCA_RB_COUNTER_ADD(last_used, 1, size);
 		smp_mb();
-		WRITE_ONCE(ring->last_used, last_used);
+		smp_store_release(&ring->last_used, last_used);
+		wake_up_all(&bckd->transfer_wq);
 	}
 
 exit:
@@ -983,7 +1013,7 @@ vcablk_bcknd_disk_create(struct vcablk_bcknd_dev *bdev,
 	pr_err(KERN_ERR "%s BLOCKIO_FORCE_MEMCPY\n", __func__);
 #else /* BLOCKIO_FORCE_MEMCPY */
 #ifdef BLOCKIO_FORCE_DMA_SYNC
-	pr_err(KERN_ERR "%s BLOCKIO_FORCE_DMA_SYNC\n", __func__);
+	pr_debug("%s BLOCKIO_FORCE_DMA_SYNC\n", __func__);
 #endif /* BLOCKIO_FORCE_DMA_SYNC */
 #endif /* BLOCKIO_FORCE_MEMCPY */
 
@@ -1004,6 +1034,7 @@ vcablk_bcknd_disk_create(struct vcablk_bcknd_dev *bdev,
 		err = -ENOMEM;
 		goto exit;
 	}
+	spin_lock_init(&bckd->buffer_lock);
 	init_waitqueue_head(&bckd->transfer_buffer_pool_wq);
 
 	bckd->bdev = bdev;

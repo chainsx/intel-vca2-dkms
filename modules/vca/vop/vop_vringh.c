@@ -746,7 +746,7 @@ static int vop_register_host_device(struct vop_card_virtio_dev *vdev)
 		net_config->mac[0] = H_MAC_0;
 		net_config->mac[1] = H_MAC_1;
 		net_config->mac[2] = H_MAC_2;
-		net_config->mac[5] = H_MAC_3;
+		net_config->mac[3] = H_MAC_3;
 		net_config->mac[4] = card_id + 1;
 		net_config->mac[5] = cpu_id + 1;
 	}

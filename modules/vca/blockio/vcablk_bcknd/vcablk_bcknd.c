@@ -96,15 +96,15 @@ vcablk_bcknd_try_stop_frontend(struct vcablk_bcknd_dev * bdev, int disk_id, bool
 					bdev->dev_pages_remapped->notify_frontend_db);
 
 			/* Wait for answer frontend stop. */
-			if (!wait_event_interruptible_timeout(
+			if (!wait_event_timeout(
 					*vcablk_bcknd_disk_get_probe_queue(bckd),
-					devp->response.command_ack,
+					READ_ONCE(devp->response.command_ack) == (force ? CMD_STOP_FORCE : CMD_STOP_NORMAL),
 					msecs_to_jiffies(TIMEOUT_CLOSE_MS))) {
 				pr_err("%s %s: Wait queue TIMEOUT DISK_ID %i!!!\n",
 						__func__, bdev->dev_name, disk_id);
 				err = -ENODEV;
 			} else {
-				err = devp->response.status,
+				err = devp->response.status;
 				devp->response.command_ack = 0;
 			}
 
@@ -154,25 +154,21 @@ vcablk_bcknd_try_destroy_frontend(struct vcablk_bcknd_dev * bdev, int disk_id)
 				bdev->dev_pages_remapped->notify_frontend_db);
 		pr_debug("%s %i %s\n", __func__, __LINE__, bdev->dev_name);
 		/* STOP ALL QUEUE */
-		if (!wait_event_interruptible_timeout(
+		if (!wait_event_timeout(
 				*vcablk_bcknd_disk_get_probe_queue(bckd),
-				devp->response.command_ack,
+				READ_ONCE(devp->response.command_ack) == CMD_DESTROY,
 				msecs_to_jiffies(TIMEOUT_CLOSE_MS))) {
 			pr_err("%s %s: Wait queue TIMEOUT DISK_ID %i!!!\n",
 					__func__, bdev->dev_name, disk_id);
 			err = -ENODEV;
 		} else {
-			err = devp->response.status,
+			err = devp->response.status;
 			devp->response.command_ack = 0;
 		}
 
 		pr_debug("%s %i  %s\n", __func__,__LINE__, bdev->dev_name);
-		if (vcablk_bcknd_disk_get_state(bckd) != DISK_STATE_CREATE) {
-			err = -EIO;
-			pr_err("%s %s: Disk %i state not closed!!!\n",
-					__func__, bdev->dev_name, disk_id);
-
-		}
+		/* The ACK describes the frontend. The backend transitions to
+		 * DISK_STATE_CREATE later, in vcablk_bcknd_disk_stop(). */
 	}
 
 exit:
@@ -196,14 +192,12 @@ vcablk_bcknd_destroy(struct vcablk_bcknd_dev * bdev, int dev_id, bool force)
 
 	if (DISK_STATE_OPEN == vcablk_bcknd_disk_get_state(bckd)) {
 		err = vcablk_bcknd_try_stop_frontend(bdev, dev_id, force);
-		/* TODO: For local, if backend BUSY host can crash*/
-		if (!force && err == -EBUSY) {
-			pr_err("%s %s: Device %i is in use!\n",
-					__func__, bdev->dev_name, dev_id);
+		if (!force && err)
 			return err;
-		}
 	}
 	err = vcablk_bcknd_try_destroy_frontend(bdev, dev_id);
+	if (!force && err)
+		return err;
 
 	vcablk_bcknd_disk_destroy(bckd);
 	bckd = NULL;

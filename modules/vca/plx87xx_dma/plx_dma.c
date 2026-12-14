@@ -360,20 +360,24 @@ static int plx_dma_chan_init(struct plx_dma_chan *ch)
 {
 	struct device *dev = plx_dma_ch_to_device(ch);
 	int rc;
-#ifdef PLXFIX
-	struct plx_dma_device *plx_dma_dev = to_plx_dma_dev(ch);
+	struct pci_dev *pdev = to_plx_dma_dev(ch)->pdev;
+	u32 cap;
 
 	/*
-	 * PLXFIX: This reset helps to clear out some state in the
-	 * PLX device which results in dmatest to run without issues.
-	 * Remove this reset for now since it nukes the EEPROM
-	 * performance settings. Investigate the following options:
-	 * a) Can the reset can be removed completely?
-	 * b) Can the reset added back and performance settings be
-	 *    restored by the driver.
+	 * On VCA2, after driver reload the engine can fetch the old ring
+	 * even after NEXT_DESC is reprogrammed. Reset only a previously
+	 * used Intel DMA function with FLR, before publishing a new ring.
 	 */
-	pci_reset_function(plx_dma_dev->pdev);
-#endif
+	if (pdev->vendor == PCI_VENDOR_ID_INTEL &&
+	    plx_dma_ch_reg_read(ch, PLX_DMA_LAST_DESC_ADDR_LOW) &&
+	    !pcie_capability_read_dword(pdev, PCI_EXP_DEVCAP, &cap) &&
+	    (cap & PCI_EXP_DEVCAP_FLR)) {
+		dev_info(dev, "Resetting previously used DMA function before ring setup\n");
+		rc = pci_reset_function(pdev);
+		if (rc)
+			return rc;
+		ch->dma_hang = false;
+	}
 	rc = plx_dma_alloc_desc_ring(ch);
 	if (!rc) {
 		plx_dma_chan_setup(ch);
@@ -418,6 +422,7 @@ static void plx_dma_free_chan_resources(struct dma_chan *ch)
 
 	plx_dma_disable_chan(plx_ch);
 	plx_dma_chan_mask_intr(plx_ch);
+	synchronize_irq(to_plx_dma_dev(plx_ch)->pdev->irq);
 	plx_dma_cleanup(plx_ch);
 	plx_dma_free_desc_ring(plx_ch);
 	plx_debug_destroy();
@@ -736,12 +741,16 @@ static int plx_dma_setup_irq(struct plx_dma_device *plx_dma_dev)
 	rc = devm_request_threaded_irq(dev, pdev->irq, plx_dma_intr_handler,
 					 plx_dma_thread_fn, IRQF_SHARED,
 					 "plx-dma-intr", plx_dma_dev);
-	if (rc)
+	if (rc) {
+		if (pci_dev_msi_enabled(pdev))
+			pci_disable_msi(pdev);
 		return rc;
+	}
 
-	rc = plx_irq_set_affinity_node_hint(pdev);
-
-	return rc;
+	/* Locality is optional. A failed hint must not strand a live IRQ. */
+	if (plx_irq_set_affinity_node_hint(pdev))
+		dev_dbg(dev, "IRQ affinity hint unavailable\n");
+	return 0;
 }
 
 static inline void plx_dma_free_irq(struct plx_dma_device *plx_dma_dev)
@@ -749,6 +758,7 @@ static inline void plx_dma_free_irq(struct plx_dma_device *plx_dma_dev)
 	struct pci_dev *pdev = plx_dma_dev->pdev;
 	struct device *dev = &pdev->dev;
 
+	plx_irq_clean_affinity_node_hint(pdev);
 	devm_free_irq(dev, pdev->irq, plx_dma_dev);
 	if (pci_dev_msi_enabled(pdev))
 		pci_disable_msi(pdev);
@@ -757,20 +767,12 @@ static inline void plx_dma_free_irq(struct plx_dma_device *plx_dma_dev)
 static int plx_dma_init(struct plx_dma_device *plx_dma_dev)
 {
 	struct plx_dma_chan *ch;
-	int rc = 0;
 
-	rc = plx_dma_setup_irq(plx_dma_dev);
-	if (rc) {
-		dev_err(plx_dma_dev->dma_dev.dev,
-			"%s %d func error line %d\n", __func__, __LINE__, rc);
-		goto error;
-	}
 	ch = &plx_dma_dev->plx_chan;
 	ch->ch_base_addr = 0x200;
 	spin_lock_init(&ch->cleanup_lock);
 	spin_lock_init(&ch->prep_lock);
-error:
-	return rc;
+	return plx_dma_setup_irq(plx_dma_dev);
 }
 
 static void plx_dma_uninit(struct plx_dma_device *plx_dma_dev)
@@ -852,6 +854,7 @@ static void plx_unregister_dma_device(struct plx_dma_device *plx_dma_dev)
 
 void plx_dma_remove(struct plx_dma_device *plx_dma_dev)
 {
+	debugfs_remove_recursive(plx_dma_dev->dbg_dir);
 	plx_unregister_dma_device(plx_dma_dev);
 	plx_dma_uninit(plx_dma_dev);
 }

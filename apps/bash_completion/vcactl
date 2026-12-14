@@ -46,6 +46,7 @@ _vcactl()
 		config-use
 		config-default
 		temp
+		console
 		ICMP-watchdog
 		network
 		info

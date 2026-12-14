@@ -114,7 +114,7 @@ int get_vca_state(struct vca_info *vca)
 		vca_state = VCA_POWERING_DOWN;
 	else {
 		vcasslog("%s: BUG invalid state %s\n", vca->name, state);
-		assert(0);
+		vca_state = VCA_ERROR;
 	}
 
 	free(state);

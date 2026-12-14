@@ -91,6 +91,9 @@ csa_mem_show(struct device *dev, struct device_attribute *attr,
 	case VCA_AGENT_OS_REBOOT:
 		count = snprintf(buf, PAGE_SIZE, os_reboot_cmd);
 		break;
+	case VCA_AGENT_CONSOLE:
+		count = sysfs_emit(buf, "console");
+		break;
 	case VCA_AGENT_OS_INFO:
 		count = snprintf(buf, PAGE_SIZE, read_os_info_cmd);
 		break;

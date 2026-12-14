@@ -53,8 +53,15 @@ set_have_device()
 
 find_default_interface()
 {
-	ETH=eth0
-	if [ -h /sys/class/net/$ETH/brport/bridge ]; then
+	local dev ETH
+	export INTERFACE=""
+	for dev in /sys/class/net/*; do
+		[[ $(readlink "$dev/device/driver") == */vca_virtio_net ]] || continue
+		ETH=${dev##*/}
+		break
+	done
+	[[ -n $ETH ]] || return 0
+	if [ -h "/sys/class/net/$ETH/brport/bridge" ]; then
 		export INTERFACE=`readlink /sys/class/net/$ETH/brport/bridge | rev | cut -d '/' -f 1 |rev`
 	else
 		export INTERFACE=$ETH
@@ -64,25 +71,20 @@ find_default_interface()
 start_dhclient()
 {
 	find_default_interface
-	dhclient $@ $INTERFACE
+	[[ -n $INTERFACE ]] || return 1
+	dhclient "$@" "$INTERFACE"
 	return $?
 }
 
-check_dhclient()
-{
-	if [ ! -e "/sys/class/vca/vca/net_config" ]; then return; fi
-	NEED_DHCLIENT=`cat /sys/class/vca/vca/net_config | grep dhclient`
-	if [ -z "$NEED_DHCLIENT" ]; then return; fi
-	pidof dhclient > /dev/null
-	#exit if dhclient already works
-	if [ $? -eq 0 ]; then return; fi
-	start_dhclient -nw
-}
 
 state_manager()
 {
 	IFACE=$1
-	if [ -z "$IFACE" ] || [ ! -e "/sys/class/vca/vca/state" ]; then
+	if [ -z "$IFACE" ]; then
+		set_have_no_device
+		return
+	fi
+	if [ ! -e "/sys/class/vca/vca/state" ]; then
 		return
 	fi
 	STATE=$( cat /sys/class/vca/vca/state)
@@ -111,7 +113,7 @@ state_manager()
 		*)
 			if [ "$HAVE_IFACE" == "" ]; then
 				set_have_no_device
-				break
+				return
 			fi
 
 			if [ -z "$IP" ]; then
@@ -133,6 +135,13 @@ run_sys_config()
 }
 
 
+# sysfs treats every write as a complete reply. Bash printf can issue one
+# write per line when stdout is /sys. Buffer up to PAGE_SIZE - 1 on a pipe.
+csa_reply()
+{
+	dd bs=4095 count=1 iflag=fullblock status=none > /sys/class/vca/vca/csa_mem
+}
+
 listener()
 {
 	INPUT=''
@@ -140,36 +149,39 @@ listener()
 		INPUT=$( cat /sys/class/vca/vca/csa_mem )
 		find_default_interface
 		case $INPUT in
+			console)
+				snapshot=$(/usr/sbin/vca-console) || snapshot="tty1 unavailable"
+				printf '%s\n' "$snapshot" | csa_reply
+				;;
 			os_info)
 				OS_INFO="$(head -n6 /etc/os-release)"
                                 KERNEL="$(uname -r)"
 				VCA_MODULES_VERSION="$(get_modules_version)"
-                                echo -e "$OS_INFO\nKERNEL=\"$KERNEL\"\nVCA_MODULES_VERSION=\"$VCA_MODULES_VERSION\"" | tail -n 8 > /sys/class/vca/vca/csa_mem # Tail is used to buffer input data
+                                echo -e "$OS_INFO\nKERNEL=\"$KERNEL\"\nVCA_MODULES_VERSION=\"$VCA_MODULES_VERSION\"" | csa_reply
 				;;
 			sensors)
-				sensors coretemp-isa-0000 > /sys/class/vca/vca/csa_mem
+				sensors coretemp-isa-0000 2>&1 | csa_reply
 				;;
 			ip)
-				ip addr show dev $INTERFACE > /tmp/csa_mem_dump
-				cat /tmp/csa_mem_dump > /sys/class/vca/vca/csa_mem
-				rm -f /tmp/csa_mem_dump
+				reply=$(ip addr show dev "$INTERFACE") || reply="VCA link unavailable"
+				printf '%s\n' "$reply" | csa_reply
 				;;
 			ip_stats)
-				ip -s -s link ls $INTERFACE > /sys/class/vca/vca/csa_mem
+				ip -s -s link show dev "$INTERFACE" 2>&1 | csa_reply
 				;;
 			dhcp_renew)
 				if [[ $(mount | grep " / type nfs") ]]; then
-					echo "Cannot renew DHCP for systems with rootfs mounted via nfs (i.e. persistent OS), as this may lead to OS crash" > /sys/class/vca/vca/csa_mem
+					echo "Cannot renew DHCP for systems with rootfs mounted via nfs (i.e. persistent OS), as this may lead to OS crash" | csa_reply
 					continue
 				fi
 				echo "dhcp_in_progress" > /sys/class/vca/vca/state
-				dhclient -r $INTERFACE && start_dhclient -timeout 15 -1
+				[[ -n $INTERFACE ]] && dhclient -r "$INTERFACE" && start_dhclient -timeout 15 -1
 				if [ $? -ne 0 ]; then
 					echo "dhcp_error" > /sys/class/vca/vca/state
-					echo "Couldn't renew DHCP lease" > /sys/class/vca/vca/csa_mem
+					echo "Couldn't renew DHCP lease" | csa_reply
 				else
 					echo "dhcp_done" > /sys/class/vca/vca/state
-					echo "DHCP lease renewed" > /sys/class/vca/vca/csa_mem
+					echo "DHCP lease renewed" | csa_reply
 				fi
 				continue
 				;;
@@ -183,19 +195,18 @@ listener()
 							fi
 					fi
 				fi
-				echo $OUTPUT > /sys/class/vca/vca/csa_mem
+				echo $OUTPUT | csa_reply
 				;;
 			os_shutdown)
-				echo "OS Shutdown requested by user" > /sys/class/vca/vca/csa_mem
+				echo "OS Shutdown requested by user" | csa_reply
 				halt -p
 				;;
 			os_reboot)
-				echo "OS Reboot requested by user" > /sys/class/vca/vca/csa_mem
+				echo "OS Reboot requested by user" | csa_reply
 				reboot
 				;;
 		esac
-		state_manager $INTERFACE
-		check_dhclient
+		state_manager "$INTERFACE"
 	done
 }
 
@@ -233,6 +244,12 @@ stop()
 }
 
 case $1 in
+	foreground)
+		[[ -e /sys/class/vca/vca/csa_mem ]] || exit 1
+		echo os_ready > /sys/class/vca/vca/state || exit 1
+		run_sys_config &
+		listener
+		;;
 	start)
 		start
 		;;

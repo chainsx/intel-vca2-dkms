@@ -194,7 +194,7 @@ public:
 extern "C" {
 	using namespace vca_config_parser;
 #else
-struct vca_config {};
+struct vca_config;
 #endif
 
 struct vca_config * new_vca_config(const char *filename);

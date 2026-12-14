@@ -1627,12 +1627,28 @@ bool parse_nfs_path(const caller_data & d, std::string& path)
 	return true;
 }
 
+static bool write_node_config(const std::string &path, std::string script)
+{
+	script += "\n";
+	int fd = open(path.c_str(), O_WRONLY | O_CLOEXEC);
+	if (fd < 0) {
+		LOG_ERROR("Cannot open %s: %s\n", path.c_str(), strerror(errno));
+		return false;
+	}
+	// A sysfs store replaces the entire script on each write.
+	bool ok = write(fd, script.data(), script.size()) == (ssize_t)script.size();
+	if (!ok)
+		LOG_ERROR("Cannot write full configuration to %s\n", path.c_str());
+	close(fd);
+	return ok;
+}
+
 bool pass_script(const caller_data & d, char mac_addr[6])
 {
 	std::string card_script;
 	const char *node_name;
 	std::string nfs_path, nfs_server;
-	std::string net_cfg_cmd, net_cfg_path, sys_cfg_cmd;
+	std::string net_cfg_path, sys_cfg_cmd;
 
 	// gathering data
 	const char* script_path = get_cpu_field_if_not_empty(d, cpu_fields::script_path, true);
@@ -1673,7 +1689,7 @@ bool pass_script(const caller_data & d, char mac_addr[6])
 	}
 
 	char buf[256];
-	snprintf(buf, 18,"%x:%x:%x:%x:%x:%x",
+	snprintf(buf, 18,"%02x:%02x:%02x:%02x:%02x:%02x",
 		(unsigned char)mac_addr[0], (unsigned char)mac_addr[1], (unsigned char)mac_addr[2],
 		(unsigned char)mac_addr[3], (unsigned char)mac_addr[4], (unsigned char)mac_addr[5]);
 
@@ -1687,13 +1703,8 @@ bool pass_script(const caller_data & d, char mac_addr[6])
 	card_script.append("gateway=" + char_to_string((char*)gateway) + "\n");
 	card_script.append("mtu=" + std::string(MTU_VALUE));
 
-	net_cfg_cmd = std::string(STDBUF " -o 1024 " ECHO " \"")
-		+ card_script + "\" > " + net_cfg_path;
-
-	if (run_cmd(net_cfg_cmd.c_str()) == FAIL) {
-		LOG_ERROR("Cannot execute: %s\n", net_cfg_cmd.c_str());
+	if (!write_node_config(net_cfg_path, card_script))
 		return false;
-	}
 
 	// passing network configuration for Linux
 
@@ -1718,11 +1729,11 @@ bool pass_script(const caller_data & d, char mac_addr[6])
 	else if (is_ip_address(ip)) {
 		card_script = std::string("#!/bin/bash\n")
 			+ IP " link set " INTERFACE_NAME " mtu " MTU_VALUE "\n"
-			+ IP " addr add " + ip + "/" + int_to_string(imask) + " dev " INTERFACE_NAME "\n"
+			+ IP " addr replace " + ip + "/" + int_to_string(imask) + " dev " INTERFACE_NAME "\n"
 			+ IP " link set dev " INTERFACE_NAME " address " + buf + "\n"
 			+ IP " link set dev " INTERFACE_NAME " up\n"
-			+ IP " route add " + gateway + " dev " INTERFACE_NAME "\n"
-			+ IP " route add default via " + gateway + "\n"
+			+ IP " route replace " + gateway + " dev " INTERFACE_NAME "\n"
+			+ IP " route replace default via " + gateway + " dev " INTERFACE_NAME "\n"
 			+ ECHO " \'" + nfs_server + "\' > /etc/nfs_server\n"
 			+ ECHO " \'" + nfs_path + "\' > /etc/nfs_path";
 	}
@@ -1740,13 +1751,8 @@ bool pass_script(const caller_data & d, char mac_addr[6])
 	net_cfg_path = std::string(VCASYSFSDIR) + "/vca"
 		+ int_to_string(d.card_id) + int_to_string(d.cpu_id) + "/net_config";
 
-	net_cfg_cmd = std::string(STDBUF " -o 1024 " ECHO " \"")
-		+ card_script + "\" > " + net_cfg_path;
-
-	if (run_cmd(net_cfg_cmd.c_str()) == FAIL) {
-		LOG_ERROR("Cannot execute: %s\n", net_cfg_cmd.c_str());
+	if (!write_node_config(net_cfg_path, card_script))
 		return false;
-	}
 
 	const char *va_free_mem_enable = get_cpu_field_if_not_empty(d, cpu_fields::va_free_mem);
 	if (va_free_mem_enable) {
@@ -2133,7 +2139,7 @@ bool boot(caller_data d)
 	// on every exit point from this function
 	scoped_lock<file_lock> e_lock(f_lock, try_to_lock_type());
 
-	if (!f_lock.try_lock()) {
+	if (!e_lock.owns()) {
 		d.LOG_CPU_ERROR("Boot command already running! "
 			"Cannot execute it twice at the same time.\n");
 		return false;
@@ -3199,6 +3205,18 @@ static bool vca_agent_command(caller_data& d, std::string &output, vca_agent_cmd
 	}
 	return false;
 
+}
+
+static bool read_console(caller_data d)
+{
+	std::string output;
+	if (!vca_agent_command(d, output, VCA_AGENT_CONSOLE) || output.empty())
+		return false;
+	// Do not pass terminal controls from the remote node to the host.
+	for (unsigned char ch : output)
+		putchar(ch == '\n' || (ch >= 32 && ch <= 126) ? ch : '?');
+	putchar('\n');
+	return true;
 }
 
 bool read_temp(caller_data d)
@@ -4844,6 +4862,8 @@ static cmd_desc const commands_desc[] = {
 		new sequential_caller(config_use)),
 	cmd_desc("config-default", "restore vca configuration to default values",
 		new sequential_caller(config_default)),
+	cmd_desc("console", "read a snapshot of node tty1",
+		new sequential_caller(read_console), requires_card_id, requires_cpu_id),
 	cmd_desc("temp", "read temp from cpu node",
 		new sequential_caller(read_temp), optional_card_id, optional_cpu_id),
 	cmd_desc("ICMP-watchdog", "start/stop ICMP watchdog",

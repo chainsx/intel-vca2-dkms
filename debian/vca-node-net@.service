@@ -1,0 +1,8 @@
+[Unit]
+Description=Apply VCA node configuration to %I
+After=systemd-modules-load.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/sbin/vca_eth_cfg.sh %I
+TimeoutStartSec=100

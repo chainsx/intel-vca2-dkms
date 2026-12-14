@@ -1,3 +1,13 @@
+intel-vca2-host (2.3.26+ubuntu24.04.15) noble; urgency=medium
+
+  * Correct PLX config transfers, VOP MAC setup and BlockIO operation handling.
+  * Simplify host and node networking and add a read-only CSA tty1 snapshot.
+  * Clear PLX DMA IRQ hints and debugfs state on removal.
+  * Reset stale VCA2 DMA rings on channel allocation and implement DKMS clean.
+  * Flush pending BlockIO media writes before acknowledging standalone sync requests.
+
+ -- Local VCA Maintainer <root@localhost>  Mon, 14 Dec 2026 17:00:00 +0800
+
 intel-vca2-host (2.3.26+ubuntu24.04.10) noble; urgency=medium
 
   * Add Linux 7.x DKMS support for the dma_map_ops physical-address callback

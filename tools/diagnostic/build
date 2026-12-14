@@ -1,0 +1,58 @@
+#!/bin/bash
+# SPDX-License-Identifier: GPL-2.0
+# Build on an Ubuntu x86-64 host with matching running kernel and headers.
+set -euo pipefail
+[[ $# == 2 ]] || { echo "usage: $0 BOOTX64.EFI OUTPUT.img" >&2; exit 2; }
+efi=$(realpath "$1")
+out=$(realpath -m "$2")
+[[ ! -e $out ]] || { echo "output exists" >&2; exit 1; }
+repo=$(realpath "$(dirname "$0")/../..")
+work=$(mktemp -d)
+trap 'rm -rf "$work"' EXIT
+cd "$work"
+kernel=$(uname -r)
+cp -a "$repo/modules" node
+make -C "/lib/modules/$kernel/build" M="$work/node" clean
+make -j"$(nproc)" -C "/lib/modules/$kernel/build" M="$work/node" VCA_BUILD_ROLE=node VCA_CARD_ARCH=l1om modules
+mkdir -p root/{proc,sys,dev,tmp,bin,etc,usr/sbin} EFI/BOOT
+cp "$efi" EFI/BOOT/BOOTX64.EFI
+cp "$repo/tools/diagnostic/init" root/
+cp /bin/busybox root/bin
+ln -s busybox root/bin/sh
+ln -s /bin root/usr/bin
+cp node/scripts/{vca-console,vca_agent.sh,vca_eth_cfg.sh} root/usr/sbin/
+echo 'NAME="VCA diagnostic"' >root/etc/os-release
+for exe in /bin/bash /bin/ip; do
+    cp "$exe" root/bin/
+    ldd "$exe" | awk '/=> \// {print $3} /^[[:space:]]*\// {print $1}' |
+        while read -r lib; do cp -L --parents "$lib" root/; done
+done
+grep -v '^#' "$repo/debian/vca2-node.modules-load" > root/list
+for m in $(cat root/list); do
+    strip --strip-debug -o "root/$m.ko" "$(find node -name "$m.ko")"
+done
+for mod in 8250_dw i915; do
+    modprobe --show-depends "$mod" | awk '$1=="insmod"{print $2}'
+done | awk '!seen[$0]++' | while read -r file; do
+    name=$(basename "$file" .zst)
+    case "$file" in
+        *.zst) zstd -dq -c "$file" >"root/$name" ;;
+        *.ko) cp "$file" root/ ;;
+        *) exit 1 ;;
+    esac
+    echo "$name" >>root/graphics
+done
+(cd root; find . | cpio -o -H newc | gzip -1 >../initrd)
+cp "/boot/vmlinuz-$kernel" vmlinuz
+printf 'fs0:\\EFI\\BOOT\\BOOTX64.EFI\r\n' >startup.nsh
+cat >grub.cfg <<'GRUB'
+set timeout=0
+menuentry 'VCA diagnostics' {
+ linux /vmlinuz console=tty0 intel_iommu=off panic=90
+ initrd /initrd
+}
+GRUB
+truncate -s 96M diag.img
+mkfs.fat -F32 diag.img
+mcopy -s -i diag.img EFI startup.nsh grub.cfg vmlinuz initrd ::
+cp --update=none diag.img "$out"

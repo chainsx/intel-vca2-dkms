@@ -1,11 +1,12 @@
 [Unit]
-Description=VCA agent script for VCA
-Requires=default.target
+Description=Intel VCA node agent
+After=systemd-modules-load.service
 
 [Service]
-Type=forking
-ExecStart=/usr/sbin/vca_agent.sh start
-ExecStop=/usr/sbin/vca_agent.sh stop
+Type=simple
+ExecStart=/usr/sbin/vca_agent.sh foreground
+Restart=on-failure
+RestartSec=3
 TimeoutStopSec=10
 
 [Install]
